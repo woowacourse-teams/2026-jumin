@@ -44,7 +44,7 @@ services:
     logging: *rotated_logs
 
   nginx:
-    image: nginx:1.30.7-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     ports:
       - "80:80"
