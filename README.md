@@ -1,4 +1,32 @@
-# Jumin
+<p align="center">
+  <a href="https://jucha.info/"><img src="client/assets/og/og-default.png" width="720" alt="주차의 민족 — 주차장을 찾는 가장 간단한 방법" /></a>
+</p>
+
+<p align="center"><a href="https://jucha.info/">주차의 민족 바로가기 ↗</a></p>
+
+## 주차장 찾기부터 길찾기까지
+
+|                                                 목적지 선택                                                 |                                                        주차장 비교                                                        |                                                상세 확인                                                 |                                                     길찾기                                                      |
+| :---------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------: |
+| [![강남역 2호선을 검색해 목적지를 지정하는 화면](docs/images/destination.png)](docs/images/destination.png) | [![강남역 주변 주차장의 한 시간 예상 요금과 도보 거리를 비교하는 화면](docs/images/compare.png)](docs/images/compare.png) | [![시계탑빌딩 주차장의 요금과 운영시간을 확인하는 화면](docs/images/detail.png)](docs/images/detail.png) | [![시계탑빌딩 주차장까지 안내할 지도 앱을 고르는 화면](docs/images/navigation.png)](docs/images/navigation.png) |
+
+## 기술 스택
+
+### 프론트엔드
+
+<img src="docs/images/stack-frontend.svg" width="560" alt="React, TypeScript, TanStack Query, Webpack">
+
+### 백엔드
+
+<img src="docs/images/stack-backend.svg" width="560" alt="Java 21, Spring Boot, PostgreSQL, Redis">
+
+### 인프라 · 배포
+
+<img src="docs/images/stack-infra.svg" width="560" alt="Amazon EC2, Amazon S3, CloudFront, Docker, NGINX, GitHub Actions">
+
+### 운영 · 분석
+
+<img src="docs/images/stack-ops.svg" width="560" alt="GA4, Microsoft Clarity, Sentry, Grafana">
 
 ## 멤버
 
@@ -14,12 +42,12 @@
 
 ## 레포지토리 구조
 
-| 디렉터리 | 역할 |
-| --- | --- |
-| `client/` | 프론트엔드 애플리케이션입니다. 프론트엔드 팀이 패키지 매니저를 선택합니다. |
-| `server/` | 백엔드 애플리케이션입니다. |
-| `infra/` | 인프라, 배포, 환경 설정을 관리합니다. |
-| `docs/` | 팀 컨벤션과 운영 문서를 관리합니다. |
+| 디렉터리  | 역할                                  |
+| --------- | ------------------------------------- |
+| `client/` | 프론트엔드 애플리케이션입니다.        |
+| `server/` | 백엔드 애플리케이션입니다.            |
+| `infra/`  | 인프라, 배포, 환경 설정을 관리합니다. |
+| `docs/`   | 팀 컨벤션과 운영 문서를 관리합니다.   |
 
 ## 협업 규칙
 
@@ -28,5 +56,3 @@
 - 작업 브랜치는 GitHub 닉네임을 접두사로 사용합니다. 태스크가 있으면 `<github-nickname>/tsk-<number>`, 없으면 `<github-nickname>/<short-description>` 형식으로 만듭니다.
 - AngularJS 커밋 컨벤션과 Airbnb JavaScript 스타일 가이드를 따릅니다.
 - `.github/pull_request_template.md` 템플릿으로 PR을 작성하고, 병합 전에 리뷰를 요청합니다.
-
-작업을 시작하기 전에 [팀 컨벤션](docs/team-conventions.md)을 확인하세요. 인프라 구성과 개발 서버 배포 정보는 [인프라 README](infra/README.md)에서 확인합니다.
