@@ -2,7 +2,6 @@
   <a href="https://jucha.info/"><img src="client/assets/og/og-default.png" width="720" alt="주차의 민족 — 주차장을 찾는 가장 간단한 방법" /></a>
 </p>
 
-<p align="center"><strong>목적지 주변의 예상 주차 요금과 도보 거리를 비교하고, 주차할 곳을 고르세요.</strong></p>
 <p align="center"><a href="https://jucha.info/">주차의 민족 바로가기 ↗</a></p>
 
 ## 주차장 찾기부터 길찾기까지
