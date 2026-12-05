@@ -298,8 +298,10 @@ test('키보드로 검색·정렬·상세·길찾기 모달을 조작하고 포�
   await page.goto('/');
   await dismissSurveyIfPresent(page);
 
-  // 진입 버튼의 Enter 동작과 검색 화면의 자동 포커스를 실제 브라우저에서 확인한다.
-  await page.getByRole('button', { name: '목적지 검색' }).focus();
+  // 지도가 준비되어 검색 버튼이 활성화된 뒤 키보드로 검색에 진입한다.
+  const searchButton = page.getByRole('button', { name: '목적지 검색' });
+  await expect(searchButton).toBeEnabled();
+  await searchButton.focus();
   await page.keyboard.press('Enter');
   const input = page.getByRole('textbox', { name: '목적지 검색' });
   await expect(input).toBeFocused();
