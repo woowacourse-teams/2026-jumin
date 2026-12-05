@@ -24,13 +24,9 @@
 
 <img src="docs/images/stack-infra.svg" width="560" alt="Amazon EC2, Amazon S3, CloudFront, Docker, NGINX, GitHub Actions">
 
-백엔드 애플리케이션은 EC2에서 Docker 컨테이너로 실행합니다. 프론트엔드 빌드 파일은 S3에 배포하고 CloudFront로 제공합니다.
-
 ### 운영 · 분석
 
 <img src="docs/images/stack-ops.svg" width="560" alt="GA4, Microsoft Clarity, Sentry, Grafana">
-
-GA4로 사용자 행동 이벤트를 집계하고 Clarity 세션 녹화로 실제 화면 이용 흐름을 살펴봅니다. Sentry로 프론트엔드 오류를 추적하고 Grafana로 서버 지표를 확인합니다.
 
 ## 멤버
 
