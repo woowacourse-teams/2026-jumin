@@ -30,8 +30,6 @@
 
 [![주차의 민족 운영 구조. CloudFront가 정적 파일과 API 요청을 분기하고, 별도 관측 서버가 지표와 로그를 수집합니다. 하단에는 프론트엔드 배포와 백엔드 블루·그린 전환 과정을 표시했습니다.](docs/images/architecture.png)](docs/images/architecture.png)
 
-[운영 배포 문서](infra/deployment.md) · [로그와 지표 수집](infra/README.md)
-
 ## 기술 스택
 
 ### 프론트엔드
@@ -70,11 +68,3 @@
 | `server/` | 백엔드 애플리케이션입니다.            |
 | `infra/`  | 인프라, 배포, 환경 설정을 관리합니다. |
 | `docs/`   | 팀 컨벤션과 운영 문서를 관리합니다.   |
-
-## 협업 규칙
-
-- Git Flow를 사용합니다. 작업 브랜치는 `develop`에 병합하고, 릴리스는 `develop`에서 `main`으로 병합합니다.
-- `develop`은 개발 서버 브랜치이고, `main`은 운영 서버 브랜치입니다.
-- 작업 브랜치는 GitHub 닉네임을 접두사로 사용합니다. 태스크가 있으면 `<github-nickname>/tsk-<number>`, 없으면 `<github-nickname>/<short-description>` 형식으로 만듭니다.
-- AngularJS 커밋 컨벤션과 Airbnb JavaScript 스타일 가이드를 따릅니다.
-- `.github/pull_request_template.md` 템플릿으로 PR을 작성하고, 병합 전에 리뷰를 요청합니다.
