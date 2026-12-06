@@ -30,7 +30,7 @@
 
 [![주차의 민족 운영 구조. CloudFront가 정적 파일과 API 요청을 분기하고, 별도 관측 서버가 지표와 로그를 수집합니다. 하단에는 프론트엔드 배포와 백엔드 블루·그린 전환 과정을 표시했습니다.](docs/images/architecture.png)](docs/images/architecture.png)
 
-[Excalidraw 도식](docs/images/architecture.excalidraw) · [문구 편집용 원본](docs/images/architecture-editable.excalidraw) · [운영 배포 문서](infra/deployment.md) · [로그와 지표 수집](infra/README.md)
+[운영 배포 문서](infra/deployment.md) · [로그와 지표 수집](infra/README.md)
 
 ## 기술 스택
 
