@@ -9,6 +9,7 @@ import { typography } from '../../../../theme/typography';
 
 interface Props {
   onClick?: () => void;
+  disabled?: boolean;
   onChange?: ChangeEventHandler<HTMLInputElement>;
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
   readOnly?: boolean;
@@ -18,6 +19,7 @@ interface Props {
 
 export const SearchBar = ({
   onClick,
+  disabled,
   onChange,
   onKeyDown,
   readOnly,
@@ -54,6 +56,7 @@ export const SearchBar = ({
         type="button"
         className={cx(searchBarStyle, pressableStyle)}
         onClick={onClick}
+        disabled={disabled}
         aria-label="목적지 검색"
       >
         {searchIcon}

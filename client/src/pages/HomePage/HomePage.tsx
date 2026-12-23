@@ -200,7 +200,7 @@ export const HomePage = () => {
       )}
       {selectedParkingLot === null && (
         <div className={headerStyle}>
-          <SearchBar onClick={handleSearchBarClick} />
+          <SearchBar onClick={handleSearchBarClick} disabled={!map} />
           <ParkingFilterBar
             className={parkingFilterBarStyle}
             filters={parkingFilters}

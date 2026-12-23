@@ -30,8 +30,6 @@ on:
       - '.github/workflows/server-ci.yml'
       - '.github/workflows/server-dev-cd.yml'
       - '.github/workflows/server-prod-cd.yml'
-      - '.github/workflows/proxy-dev-cd.yml'
-      - '.github/workflows/proxy-prod-cd.yml'
   push:
     branches:
       - develop
@@ -61,8 +59,6 @@ on:
       - '.github/workflows/server-ci.yml'
       - '.github/workflows/server-dev-cd.yml'
       - '.github/workflows/server-prod-cd.yml'
-      - '.github/workflows/proxy-dev-cd.yml'
-      - '.github/workflows/proxy-prod-cd.yml'
   workflow_dispatch:
 
 permissions:

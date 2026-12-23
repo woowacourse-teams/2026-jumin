@@ -6,14 +6,7 @@ on:
       - develop
     paths:
       - 'server/**'
-      - 'infra/docker-compose.dev.yml'
-      - 'infra/docker-compose.viewport.yml'
-      - 'infra/scripts/deploy-backend.sh'
-      - 'infra/scripts/validate-admin-auth-env.sh'
-      - 'server/Dockerfile'
-      - 'infra/observability/alloy/**'
-      - 'infra/observability/scripts/deploy-alloy.sh'
-      - 'infra/observability/scripts/install-credentials.sh'
+      - '!server/Dockerfile'
       - '.github/workflows/server-dev-cd.yml'
 
   workflow_dispatch:
@@ -83,62 +76,61 @@ jobs:
     if: github.ref == 'refs/heads/develop'
     needs: build
     environment: development
-    runs-on: [self-hosted, Linux, ARM64, jumin-dev]
-    timeout-minutes: 15
-
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Validate admin authentication configuration
-        shell: bash
-        env:
-          ADMIN_LOGIN_ID: ${{ secrets.ADMIN_LOGIN_ID }}
-          ADMIN_PASSWORD_HASH: ${{ secrets.ADMIN_PASSWORD_HASH }}
-          ADMIN_TOKEN_SECRET: ${{ secrets.ADMIN_TOKEN_SECRET }}
-        run: bash infra/scripts/validate-admin-auth-env.sh
-
-      - name: Download server artifact
+      - name: Download immutable delivery artifact
         uses: actions/download-artifact@v8
         with:
           name: backend-development-${{ github.sha }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/jumin-dev-deploy/backend
-
-      - name: Deploy backend with Docker Compose
+          path: ${{ runner.temp }}/jumin-delivery
+      - name: Checkout latest deployment branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Deploy with restricted SSH key
         shell: bash
         env:
-          BACKEND_ARTIFACT_DIR: ${{ runner.temp }}/jumin-dev-deploy/backend
-          BACKEND_RELEASE_ROOT: /opt/jumin-dev/backend
-          BACKEND_PORT: '8080'
-          DB_URL: ${{ secrets.DB_URL }}
-          DB_USERNAME: ${{ secrets.DB_USERNAME }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-          LOCAL_SEARCH_REST_API_KEY: ${{ secrets.LOCAL_SEARCH_REST_API_KEY }}
-          REVERSE_GEOCODING_CLIENT_ID: ${{ secrets.REVERSE_GEOCODING_CLIENT_ID }}
-          REVERSE_GEOCODING_CLIENT_SECRET: ${{ secrets.REVERSE_GEOCODING_CLIENT_SECRET }}
-          ADMIN_LOGIN_ID: ${{ secrets.ADMIN_LOGIN_ID }}
-          ADMIN_PASSWORD_HASH: ${{ secrets.ADMIN_PASSWORD_HASH }}
-          ADMIN_TOKEN_SECRET: ${{ secrets.ADMIN_TOKEN_SECRET }}
-          ADMIN_ENV_LABEL: dev
-          JUMIN_VIEWPORT_CACHE_ENABLED: ${{ vars.VIEWPORT_CACHE_ENABLED || 'false' }}
-          JUMIN_VIEWPORT_CACHE_ENVIRONMENT: dev_sq_ttl
-          JUMIN_VIEWPORT_CACHE_REDISURI: ${{ secrets.VIEWPORT_REDIS_URI }}
-          JUMIN_VIEWPORT_CACHE_REDISUSERNAME: ${{ secrets.VIEWPORT_REDIS_USERNAME }}
-          JUMIN_VIEWPORT_CACHE_REDISPASSWORD: ${{ secrets.VIEWPORT_REDIS_PASSWORD }}
-          VIEWPORT_REDIS_TLS_CA_PEM: ${{ secrets.VIEWPORT_REDIS_TLS_CA_PEM }}
-          JUMIN_VIEWPORT_CACHE_TTL: ${{ vars.VIEWPORT_CACHE_TTL || '10m' }}
-          JUMIN_VIEWPORT_CACHE_EMPTYTTL: ${{ vars.VIEWPORT_CACHE_EMPTY_TTL || '1m' }}
-          JUMIN_VIEWPORT_CACHE_PREPAREONSTARTUP: ${{ vars.VIEWPORT_CACHE_PREPARE_ON_STARTUP || 'true' }}
-          PARKING_AVAILABILITY_ENABLED: ${{ vars.PARKING_AVAILABILITY_ENABLED || 'false' }}
-          SEOUL_PARKING_API_KEY: ${{ secrets.SEOUL_PARKING_API_KEY || secrets.SEOUL_OPEN_DATA_API_KEY }}
-          BUSAN_PARKING_API_KEY: ${{ secrets.BUSAN_PARKING_API_KEY }}
-        run: bash infra/scripts/deploy-backend.sh dev
-
-      - name: Deploy Alloy collector
-        env:
-          OBSERVABILITY_INGEST_PASSWORD: ${{ secrets.OBSERVABILITY_INGEST_PASSWORD }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          COMPONENT: backend
+          TARGET: development
         run: |
-          bash infra/observability/scripts/install-credentials.sh collector /opt/jumin-alloy
-          bash infra/observability/scripts/deploy-alloy.sh dev
+          set -Eeuo pipefail
+          [[ "$COMPONENT" == frontend || "$COMPONENT" == backend ]]
+          case "$TARGET:$GITHUB_REF" in
+            development:refs/heads/develop) target=dev ;;
+            production:refs/heads/main) target=prod ;;
+            *) exit 1 ;;
+          esac
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ -n "$DEPLOY_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          root="$RUNNER_TEMP/jumin-delivery"
+          [[ -d "$root" && ! -L "$root" ]]
+          [[ -z "$(find "$root" ! -type f ! -type d -print -quit)" ]]
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$scratch/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$scratch/known_hosts"
+          (cd "$root" && tar --format=ustar -czf "$scratch/artifact.tar.gz" ./*)
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::Deployment commit is not in the current branch history."
+            exit 1
+          fi
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- server/ ":(exclude)server/Dockerfile" .github/workflows/server-dev-cd.yml; then
+            echo "::notice::Deployment inputs changed; skipping stale deployment."
+            exit 0
+          fi
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$scratch/known_hosts" -o IdentitiesOnly=yes \
+            -o ClearAllForwardings=yes -o ConnectTimeout=15 -i "$scratch/key" \
+            "$DEPLOY_USER@$DEPLOY_HOST" "deploy $target $COMPONENT $GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            < "$scratch/artifact.tar.gz"

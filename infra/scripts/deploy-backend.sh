@@ -8,6 +8,304 @@ if [[ "$environment" != dev && "$environment" != prod ]]; then
   exit 2
 fi
 
+if [[ "$#" == 2 && "$2" == receive ]]; then
+  # 고정된 서버 배포 경로에서 전달된 아티팩트만 받는다.
+  exec /usr/bin/python3 -I - "$environment" /opt/jumin-deploy/Dockerfile 3<&0 <<'PYTHON'
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+environment, dockerfile = sys.argv[1:]
+command = re.fullmatch(
+    r"deploy (dev|prod) (frontend|backend) ([a-f0-9]{40}-[0-9]+-[0-9]+)",
+    os.environ.get("SSH_ORIGINAL_COMMAND", ""),
+)
+if not command or command[1] != environment:
+    sys.exit("Invalid deployment command or environment")
+component, revision = command.groups()[1:]
+root, project, port = {
+    "dev": (Path("/srv/jumin-dev"), "jumin-dev-private", 18086),
+    "prod": (Path("/srv/jumin"), "jumin-private", 18085),
+}[environment]
+os.environ["PATH"] = "/usr/bin:/bin"
+for key in tuple(os.environ):
+    if key.startswith(("DOCKER_", "COMPOSE_")):
+        del os.environ[key]
+if root.resolve(strict=True) != root or not (root / "compose.yaml").is_file():
+    sys.exit("Unexpected deployment root")
+os.chdir(root)
+docker = ("/usr/bin/docker", "--host", "unix:///var/run/docker.sock")
+compose = (*docker, "compose", "--project-name", project, "--file", str(root / "compose.yaml"))
+pending_backend = root / ".jumin-deploy-backend-pending"
+pending_frontend = root / ".jumin-deploy-frontend-pending"
+dist = root / "web/dist"
+limit = 512 * 1024 ** 2
+
+
+def run(*args, image=None, capture=False):
+    env = dict(os.environ)
+    if image is not None:
+        env["BACKEND_IMAGE"] = image
+    return subprocess.run(args, env=env, check=True, text=True,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def sync(path):
+    directory = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def mkdir(path):
+    if not path.is_dir():
+        mkdir(path.parent)
+        path.mkdir()
+        sync(path.parent)
+
+
+def publish(path, data, mode=0o644):
+    mkdir(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            file.flush()
+            os.fchmod(file.fileno(), mode)
+            os.fsync(file.fileno())
+            temporary.replace(path)
+            sync(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def remove(path):
+    path.unlink()
+    sync(path.parent)
+
+
+def check_space(path, extra=0):
+    if shutil.disk_usage(path).free < 8 * 1024 ** 3 + extra or os.statvfs(path).f_favail < 20000:
+        raise RuntimeError("Insufficient deployment disk space or inodes")
+
+
+def relative(name):
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or not path.parts or len(path.parts) > 16:
+        raise ValueError("Invalid artifact path")
+    if len(name) > 512 or not re.fullmatch(r"[a-zA-Z0-9_./-]+", path.as_posix()):
+        raise ValueError("Invalid artifact filename")
+    return path
+
+
+def destination(directory, name):
+    path = directory.joinpath(*relative(name).parts)
+    if any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(directory)):
+        raise ValueError("Symlink in deployment destination")
+    return path
+
+
+def receive(directory):
+    entries, size, count = set(), 0, 0
+    with os.fdopen(3, "rb") as stream, tarfile.open(fileobj=stream, mode="r|gz") as archive:
+        for member in archive:
+            path = relative(member.name)
+            entries.update((path, *(parent for parent in path.parents if parent.parts)))
+            count += 1
+            size += member.size
+            if len(entries) > 5000 or count > 5000 or size > limit:
+                raise ValueError("Artifact limit exceeded")
+            target = directory.joinpath(*path.parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.isfile() and path.suffix != ".map":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as source, target.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+            else:
+                raise ValueError("Unexpected artifact member")
+
+
+def verify_backend(image):
+    health = run(*compose, "exec", "-T", "backend", "curl", "--fail", "--silent",
+                 "http://127.0.0.1:8080/actuator/health/readiness", image=image, capture=True)
+    if json.loads(health).get("status") != "UP":
+        raise RuntimeError("Backend readiness failed")
+
+
+def switch_backend(image):
+    run(*compose, "up", "--detach", "--no-deps", "--wait", "--wait-timeout", "240", "backend", image=image)
+    verify_backend(image)
+
+
+def recover_backend():
+    if pending_backend.exists():
+        previous = pending_backend.read_text().strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_./:@-]+", previous):
+            raise RuntimeError("Invalid rollback image")
+        switch_backend(previous)
+        publish(root / ".env", f"BACKEND_IMAGE={previous}\n".encode(), 0o600)
+        remove(pending_backend)
+
+
+def trusted_dockerfile():
+    path = Path(dockerfile)
+    if path != Path("/opt/jumin-deploy/Dockerfile") or not path.is_file():
+        raise RuntimeError("Trusted server Dockerfile is not installed")
+    for entry in (path, path.parent):
+        if entry.is_symlink() or entry.stat().st_uid != 0 or entry.stat().st_mode & 0o022:
+            raise RuntimeError("Deployment Dockerfile must be root-owned and protected")
+    return str(path)
+
+
+def deploy_backend(artifact):
+    if {path.name for path in artifact.iterdir()} != {"app.jar", "app.jar.sha256"}:
+        raise ValueError("Unexpected backend artifact")
+    jar = artifact / "app.jar"
+    if not jar.is_file() or not jar.stat().st_size:
+        raise ValueError("Missing backend JAR")
+    with jar.open("rb") as source:
+        digest = hashlib.sha256()
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    if (artifact / "app.jar.sha256").read_text().strip() != f"{digest.hexdigest()}  app.jar":
+        raise ValueError("Backend checksum mismatch")
+    previous = re.fullmatch(r"BACKEND_IMAGE=([a-zA-Z0-9_./:@-]+)\s*", (root / ".env").read_text())
+    if not previous:
+        raise RuntimeError("Invalid Compose image configuration")
+    previous = previous[1]
+    active = run(*compose, "ps", "-q", "backend", capture=True).strip()
+    if not active or run(*docker, "inspect", "--format", "{{.Config.Image}}", active,
+                         capture=True).strip() != previous:
+        raise RuntimeError("Current backend and Compose image mismatch")
+    run(*docker, "image", "inspect", previous, capture=True)
+    verify_backend(previous)
+    check_space(root, max(2 * 1024 ** 3, 4 * jar.stat().st_size))
+    docker_root = Path(run(*docker, "info", "--format", "{{.DockerRootDir}}", capture=True).strip())
+    if not docker_root.is_absolute():
+        raise RuntimeError("Unknown Docker storage")
+    check_space(docker_root, max(2 * 1024 ** 3, 4 * jar.stat().st_size))
+    images = run(*docker, "image", "ls", "--filter", "reference=jumin-backend:*", "--format",
+                 "{{.ID}}", capture=True).splitlines()
+    if len(set(images)) >= 60:
+        raise RuntimeError("Review retained backend images before deploying")
+    image = f"jumin-backend:{project}-{revision}"
+    run(*docker, "build", "--platform", "linux/arm64", "--file", trusted_dockerfile(),
+        "--build-arg", f"APP_COMMIT_SHA={revision.split('-')[0]}", "--tag", image, str(artifact))
+    if run(*docker, "image", "inspect", "--format", "{{.Architecture}}", image, capture=True).strip() != "arm64":
+        raise RuntimeError("Backend image architecture mismatch")
+    check_space(docker_root)
+    publish(pending_backend, previous.encode(), 0o600)
+    try:
+        switch_backend(image)
+        publish(root / ".env", f"BACKEND_IMAGE={image}\n".encode(), 0o600)
+        remove(pending_backend)
+    except BaseException:
+        recover_backend()
+        raise
+
+
+def recover_frontend():
+    if not pending_frontend.exists():
+        return
+    if pending_frontend.is_symlink():
+        raise RuntimeError("Invalid frontend recovery directory")
+    journal = pending_frontend / "journal.json"
+    if journal.exists():
+        for name, existed in reversed(json.loads(journal.read_text())):
+            path = destination(dist, name)
+            if existed:
+                publish(path, destination(pending_frontend / "files", name).read_bytes())
+            elif path.exists() and relative(name).parts[0] != "assets":
+                remove(path)
+        remove(journal)
+    shutil.rmtree(pending_frontend)
+    sync(root)
+
+
+def deploy_frontend(artifact):
+    index = artifact / "index.html"
+    if not index.is_file() or not index.stat().st_size or not any((artifact / "assets").rglob("*.js")):
+        raise ValueError("Invalid frontend artifact")
+    if not (dist / "index.html").is_file():
+        raise RuntimeError("Existing frontend release is required")
+    files = sorted(path for path in artifact.rglob("*") if path.is_file() and path != index) + [index]
+    if any(file.stat().st_size > 64 * 1024 ** 2 for file in files):
+        raise ValueError("Frontend file exceeds size limit")
+    if sum(1 for _ in dist.rglob("*")) + len(files) > 30000:
+        raise RuntimeError("Review retained frontend assets before deploying")
+    check_space(root, 2 * limit)
+    mkdir(pending_frontend)
+    journal = pending_frontend / "journal.json"
+    changes = []
+    publish(journal, b"[]", 0o600)
+    try:
+        for file in files:
+            name = file.relative_to(artifact).as_posix()
+            path = destination(dist, name)
+            data = file.read_bytes()
+            existed = path.is_file()
+            if existed:
+                if path.stat().st_size > 64 * 1024 ** 2:
+                    raise RuntimeError("Existing frontend file exceeds size limit")
+                old = path.read_bytes()
+                if relative(name).parts[0] == "assets" and old != data:
+                    raise RuntimeError("Immutable asset collision")
+                publish(destination(pending_frontend / "files", name), old)
+            changes.append((name, existed))
+            publish(journal, json.dumps(changes).encode(), 0o600)
+            publish(path, data)
+        for file in files:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/{file.relative_to(artifact).as_posix()}",
+                                        timeout=15) as response:
+                if response.read(64 * 1024 ** 2 + 1) != file.read_bytes():
+                    raise RuntimeError("Frontend file verification failed")
+        remove(journal)
+    except BaseException:
+        recover_frontend()
+        raise
+    shutil.rmtree(pending_frontend)
+    sync(root)
+
+
+def interrupted(signum, frame):
+    raise RuntimeError("Deployment interrupted")
+
+
+signal.signal(signal.SIGTERM, interrupted)
+signal.signal(signal.SIGHUP, interrupted)
+with (root / ".jumin-deploy.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    recover_backend()
+    recover_frontend()
+    for path in root.glob(".jumin-delivery-*"):
+        if re.fullmatch(r"\.jumin-delivery-[a-z0-9_]{8}", path.name):
+            if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o777 != 0o700:
+                raise RuntimeError("Unexpected delivery directory")
+            shutil.rmtree(path)
+    check_space(root, limit)
+    with tempfile.TemporaryDirectory(prefix=".jumin-delivery-", dir=root) as directory:
+        artifact = Path(directory)
+        receive(artifact)
+        if component == "backend":
+            deploy_backend(artifact)
+        else:
+            deploy_frontend(artifact)
+print(f"Verified {environment} {component} release {revision}")
+PYTHON
+fi
+
 rollback_target=''
 case "$#" in
   1) ;;

@@ -1,11 +1,15 @@
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tarfile
 import time
 import unittest
+from unittest.mock import patch
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 RELEASE_ID = f"{'a' * 40}-12-1"
@@ -276,12 +280,9 @@ class BackendDeploymentTest(unittest.TestCase):
         self.assertNotIn('docker compose', self.calls.read_text())
 
     def run_workflow_deployment(self):
-        # Runner처럼 workflow 진입 PID에 신호를 보내 배포 셸까지 전달되는지 확인한다.
-        workflow = (REPOSITORY / '.github/workflows/server-prod-cd.yml').read_text()
-        step = workflow.split('      - name: Deploy backend with Docker Compose\n', 1)[1].split('\n      - name:', 1)[0]
-        run = next(line.removeprefix('        run: ') for line in step.splitlines() if line.startswith('        run: '))
+        # 기존 슬롯 배포 스크립트에 직접 신호를 전달해 복구 동작을 확인한다.
         entrypoint = self.root / 'workflow-step.sh'
-        entrypoint.write_text(f'export TEST_STEP_PID=$$\n{run}\n')
+        entrypoint.write_text('export TEST_STEP_PID=$$\nexec bash infra/scripts/deploy-backend.sh prod\n')
         return self.run_deployment(command=['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', str(entrypoint)])
 
     def record_drain_monitor_arguments(self):
@@ -623,6 +624,106 @@ elif route == 'backend-blue' and cancel_sent.exists():
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('docker compose', self.calls.read_text())
         self.assertNotIn(password, result.stdout + result.stderr)
+
+
+class DeliveryReceiverTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        (self.root / 'compose.yaml').touch()
+        self.artifact = self.root / 'artifact'
+        self.artifact.mkdir()
+        worker = (REPOSITORY / 'infra/scripts/deploy-backend.sh').read_text()
+        source = worker.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
+        source = source.split('signal.signal(signal.SIGTERM', 1)[0]
+        source = source.replace('Path("/srv/jumin-dev")', f'Path({str(self.root)!r})')
+        self.worker = {}
+        previous = Path.cwd()
+        try:
+            with patch.object(sys, 'argv', ['worker', 'dev', 'Dockerfile']), patch.dict(
+                os.environ, SSH_ORIGINAL_COMMAND=f'deploy dev frontend {RELEASE_ID}',
+            ):
+                exec(compile(source, 'isolated-receiver', 'exec'), self.worker)
+        finally:
+            os.chdir(previous)
+        self.worker['check_space'] = lambda *args: None
+        self.worker['trusted_dockerfile'] = lambda: 'Dockerfile'
+
+    def test_receiver_rejects_wrong_environment_and_unsafe_archive(self):
+        result = subprocess.run(
+            ['bash', str(REPOSITORY / 'infra/scripts/deploy-backend.sh'), 'dev', 'receive'],
+            env=dict(os.environ, SSH_ORIGINAL_COMMAND=f'deploy prod backend {RELEASE_ID}'),
+            input=b'', capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w:gz') as archive:
+            info = tarfile.TarInfo('../outside')
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b'x'))
+        stream.seek(0)
+        with patch('os.fdopen', return_value=stream), self.assertRaises(ValueError):
+            self.worker['receive'](self.artifact)
+        self.assertFalse((self.root / 'outside').exists())
+
+    def test_frontend_verification_failure_restores_previous_release(self):
+        dist = self.root / 'web/dist'
+        (dist / 'assets').mkdir(parents=True)
+        (dist / 'index.html').write_bytes(b'old')
+        (dist / 'assets/previous.js').write_bytes(b'old')
+        (self.artifact / 'assets').mkdir()
+        (self.artifact / 'assets/new.js').write_bytes(b'new')
+        (self.artifact / 'index.html').write_bytes(b'new')
+        with patch('urllib.request.urlopen', side_effect=lambda *args, **kwargs: io.BytesIO(b'invalid')):
+            with self.assertRaises(RuntimeError):
+                self.worker['deploy_frontend'](self.artifact)
+        self.assertEqual((dist / 'index.html').read_bytes(), b'old')
+        self.assertEqual((dist / 'assets/previous.js').read_bytes(), b'old')
+        self.assertFalse((self.root / '.jumin-deploy-frontend-pending').exists())
+
+    def test_backend_only_records_ready_image_and_restores_on_failure(self):
+        env = self.root / '.env'
+        env.write_text('BACKEND_IMAGE=jumin-backend:old\n')
+        jar = b'jar'
+        (self.artifact / 'app.jar').write_bytes(jar)
+        manifest = self.artifact / 'app.jar.sha256'
+        manifest.write_text('invalid')
+        self.worker['run'] = lambda *args, **kwargs: self.fail('Invalid checksum reached Docker')
+        with self.assertRaises(ValueError):
+            self.worker['deploy_backend'](self.artifact)
+
+        manifest.write_text(hashlib.sha256(jar).hexdigest() + '  app.jar\n')
+        images = []
+        ready = False
+
+        def docker(*args, image=None, capture=False):
+            if 'ps' in args:
+                return 'container'
+            if '{{.Config.Image}}' in args:
+                return 'jumin-backend:old'
+            if '{{.DockerRootDir}}' in args:
+                return str(self.root)
+            if '{{.Architecture}}' in args:
+                return 'arm64'
+            if 'up' in args:
+                images.append(image)
+                self.assertIn('--no-deps', args)
+                self.assertEqual(args[-1], 'backend')
+            if 'exec' in args:
+                return '{"status":"UP"}' if ready or image == 'jumin-backend:old' else '{"status":"DOWN"}'
+            return ''
+
+        self.worker['run'] = docker
+        with self.assertRaises(RuntimeError):
+            self.worker['deploy_backend'](self.artifact)
+        self.assertEqual(images[-1], 'jumin-backend:old')
+        self.assertEqual(env.read_text(), 'BACKEND_IMAGE=jumin-backend:old\n')
+
+        ready = True
+        self.worker['deploy_backend'](self.artifact)
+        self.assertIn('jumin-backend:jumin-dev-private-', env.read_text())
+        self.assertFalse((self.root / '.jumin-deploy-backend-pending').exists())
 
 
 if __name__ == '__main__':
