@@ -81,7 +81,7 @@ jobs:
 
   deploy:
     name: Deploy frontend (Dev)
-    if: github.ref == 'refs/heads/develop' && vars.DEV_DEPLOY_ENABLED == 'true'
+    if: github.ref == 'refs/heads/develop'
     needs: build
     environment: development
     runs-on: ubuntu-latest

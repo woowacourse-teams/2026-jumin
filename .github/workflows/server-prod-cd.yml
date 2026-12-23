@@ -73,7 +73,7 @@ jobs:
 
   deploy:
     name: Deploy server production
-    if: github.ref == 'refs/heads/main' && vars.PROD_DEPLOY_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main'
     needs: build
     environment: production
     runs-on: ubuntu-latest
